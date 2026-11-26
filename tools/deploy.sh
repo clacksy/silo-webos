@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 TV=${TV:-c2tv}
 APP=io.github.clacksy.silotv
-DIR=/media/developer/apps/usr/palm/applications/$APP
+ROOT=/media/developer/apps
 PORT=9998
 
 title=$(ssh "$TV" "curl -s http://127.0.0.1:$PORT/json" | grep -o '"title": *"[^"]*"' | head -1 || true)
@@ -21,8 +21,10 @@ case "$title" in
     ;;
 esac
 
-# build.py lists every payload file; those are the files to check on the TV.
-files=$(python3 build.py | sed -n "s#^ *usr/palm/applications/$APP/\([^ ]*\) .*#\1#p" | tr '\n' ' ')
+# build.py writes the payload's hashes; those are the files to check on the TV.
+python3 build.py >/dev/null
+files=$(awk '{print $2}' silo-webos.sha256 | tr '\n' ' ')
+want=$(awk '{print $1}' silo-webos.sha256)
 ssh "$TV" 'cat > /tmp/silo-webos.ipk' < silo-webos.ipk
 
 # luna-send gives up as soon as its stdin closes, so feed it a sleep. The
@@ -30,9 +32,8 @@ ssh "$TV" 'cat > /tmp/silo-webos.ipk' < silo-webos.ipk
 ssh "$TV" "sleep 5 | luna-send -n 1 luna://com.webos.appInstallService/dev/install \
   '{\"id\":\"$APP\",\"ipkUrl\":\"/tmp/silo-webos.ipk\",\"subscribe\":true}'" >/dev/null
 
-want=$(shasum -a 256 $files | awk '{print $1}')
 tries=0
-until [ "$(ssh "$TV" "cd $DIR && sha256sum $files" | awk '{print $1}')" = "$want" ]; do
+until [ "$(ssh "$TV" "cd $ROOT && sha256sum $files 2>/dev/null" | awk '{print $1}')" = "$want" ]; do
   tries=$((tries + 1))
   if [ $tries -ge 15 ]; then
     echo "Install did not take: the files on the TV don't match this build." >&2
@@ -41,6 +42,10 @@ until [ "$(ssh "$TV" "cd $DIR && sha256sum $files" | awk '{print $1}')" = "$want
   sleep 2
 done
 echo "installed: $(echo "$files" | wc -w | tr -d ' ') files on the TV match this build"
+
+# A running service keeps its old code; stop it so the next call starts the
+# new one. (Reinstalling also drops its root elevation; the app redoes that.)
+ssh "$TV" "pkill -f '[s]ervices/$APP.service'" || true
 
 # closeByAppId leaves the app running, so a close-and-launch keeps serving the
 # old files. Reload the page in place instead; launch it only if it isn't up.

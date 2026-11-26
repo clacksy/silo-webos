@@ -565,6 +565,7 @@
 
     buildHomeNav();
     homeNav.focus('0', 0);
+    remoteStart();
     try {
       document.title = 'Silo · home · ' + state.rows.length + ' rows · ' + (api.userName || '');
     } catch (e) { /* ignore */ }
@@ -1361,14 +1362,19 @@
       return n + '  ·  ' + (names.slice(0, i + 1).filter(function (m) { return m === n; }).length) + ' of ' + same;
     }));
     openPicker('Subtitles', options, s.subIndex + 1, function (i) {
-      if (state.player !== s) return;
-      s.subIndex = i - 1;
-      var t = s.subs[s.subIndex];
-      settings.subLang = t ? (t.Language || 'und') : '';
-      settings.subForced = !!(t && t.IsForced);
-      saveSettings();
-      showSubtitle(s.subIndex);
+      if (state.player === s) selectSubtitle(s, i - 1);
     });
+  }
+
+  // `index` into the session's text subtitles; -1 turns them off.
+  function selectSubtitle(s, index) {
+    if (index >= s.subs.length) return;
+    s.subIndex = index;
+    var t = s.subs[index];
+    settings.subLang = t ? (t.Language || 'und') : '';
+    settings.subForced = !!(t && t.IsForced);
+    saveSettings();
+    showSubtitle(index);
   }
 
   /* ---------------- audio tracks ---------------- */
@@ -1437,16 +1443,22 @@
     var s = state.player;
     var tracks = $('video').audioTracks;
     if (!s || !tracks || tracks.length < 2) return;
-    var names = audioNames(s);
-    openPicker('Audio', names, enabledAudio(), function (i) {
-      if (state.player !== s) return;
-      enableAudio(i);
-      if (s.audio && s.audio[i]) s.audioSwitched = s.audio[i].Index;
-      settings.audioLang = tracks[i].language || '';
-      saveSettings();
-      $('pc-audio').textContent = 'Audio: ' + names[i];
-      playerStatus('Audio: ' + names[i]);
+    openPicker('Audio', audioNames(s), enabledAudio(), function (i) {
+      if (state.player === s) selectAudio(s, i);
     });
+  }
+
+  // `i` indexes the player's own audio tracks.
+  function selectAudio(s, i) {
+    var tracks = $('video').audioTracks;
+    if (!tracks || !tracks[i]) return;
+    enableAudio(i);
+    if (s.audio && s.audio[i]) s.audioSwitched = s.audio[i].Index;
+    settings.audioLang = tracks[i].language || '';
+    saveSettings();
+    var name = audioNames(s)[i];
+    $('pc-audio').textContent = 'Audio: ' + name;
+    playerStatus('Audio: ' + name);
   }
 
   function preferredSubtitle(subs) {
@@ -1779,6 +1791,242 @@
     return false;
   }
 
+  /* ============================ phone remote ============================ */
+
+  // The Silo phone apps can pick this TV and control it. service/service.js
+  // does the networking; it relays the phone's launch and control messages
+  // here, and this sends the player's state back. Needs Homebrew Channel:
+  // the service is elevated to root on first use (and after each reinstall).
+  var REMOTE_SERVICE = 'luna://io.github.clacksy.silotv.service';
+  var ELEVATE = '/media/developer/apps/usr/palm/services/org.webosbrew.hbchannel.service/elevate-service ' +
+    'io.github.clacksy.silotv.service';
+  var remote = { sub: null, controllers: 0, ticker: null, elevating: false, launch: null };
+
+  // One luna call. The bridge is returned and must be kept referenced for as
+  // long as its replies matter (a collected bridge drops its subscription).
+  function luna(uri, params, onReply) {
+    var bridge = new window.PalmServiceBridge();
+    bridge.onservicecallback = function (raw) {
+      var reply = {};
+      try { reply = JSON.parse(raw); } catch (e) { /* leave empty */ }
+      if (onReply) onReply(reply);
+    };
+    bridge.call(uri, JSON.stringify(params || {}));
+    return bridge;
+  }
+
+  function remoteSaved() {
+    try { return JSON.parse(localStorage.getItem('silo.remoteServer') || 'null') || {}; } catch (e) { return {}; }
+  }
+
+  function remoteStart() {
+    if (remote.sub && remote.base !== api.base) remoteStop();
+    if (remote.sub || !api.token || typeof window.PalmServiceBridge === 'undefined') return;
+    remote.base = api.base;
+    var saved = remoteSaved();
+    if (saved.base !== api.base) saved = {};
+    remote.sub = luna(REMOTE_SERVICE + '/start', {
+      subscribe: true,
+      name: 'LG TV',
+      deviceId: api.deviceId,
+      jfBase: api.base,
+      serverId: saved.serverId,
+      serverIdentity: saved.serverIdentity
+    }, onRemoteEvent);
+  }
+
+  function remoteStop() {
+    if (remote.sub) { try { remote.sub.cancel(); } catch (e) { /* ignore */ } }
+    remote.sub = null;
+    remote.controllers = 0;
+    remoteTicker();
+  }
+
+  // First use, or the app was reinstalled: have Homebrew Channel elevate the
+  // service, restart it so it comes back as root, and start again. Once.
+  function elevateRemote() {
+    if (remote.elevating) return;
+    remote.elevating = true;
+    remote.keep = luna('luna://org.webosbrew.hbchannel.service/exec', { command: ELEVATE }, function (r) {
+      if (!r.returnValue) return;
+      remote.keep = luna(REMOTE_SERVICE + '/exit', {}, function () {
+        setTimeout(remoteStart, 1500);
+      });
+    });
+  }
+
+  function onRemoteEvent(r) {
+    if (r.returnValue === false) {
+      remote.sub = null;
+      if (r.errorCode === 'not_root') elevateRemote();
+      return;
+    }
+    switch (r.event) {
+      case 'learned':
+        try {
+          localStorage.setItem('silo.remoteServer', JSON.stringify({
+            base: api.base, serverId: r.serverId, serverIdentity: r.serverIdentity
+          }));
+        } catch (e) { /* ignore */ }
+        break;
+      case 'controllers':
+        remote.controllers = r.count || 0;
+        remoteTicker();
+        break;
+      case 'launch':
+        remoteLaunch(r.playback || {}, r.from);
+        break;
+      case 'control':
+        if (r.command) remoteControl(r.command);
+        break;
+    }
+  }
+
+  // State goes out every second while a phone is connected, and straight
+  // after anything the phone asked for.
+  function remoteTicker() {
+    var want = remote.controllers > 0;
+    if (want && !remote.ticker) remote.ticker = setInterval(sendRemoteState, 1000);
+    if (!want && remote.ticker) { clearInterval(remote.ticker); remote.ticker = null; }
+    if (want) sendRemoteState();
+  }
+
+  function sendRemoteState() {
+    if (!remote.sub || !remote.controllers) return;
+    remote.stateCall = luna(REMOTE_SERVICE + '/state', { state: remoteState() });
+  }
+
+  function remoteState() {
+    var v = $('video');
+    var s = state.player;
+    var out = {
+      contentId: null, sessionId: null, title: 'Ready', subtitle: null,
+      isPlaying: false, isLoading: false, isBuffering: false, currentTime: 0, duration: 0,
+      audioTracks: [], subtitleTracks: [], selectedAudioTrackId: null, selectedSubtitleTrackId: null,
+      qualityOptions: [], activeQualityId: 'original', isQualitySwitching: false, playbackSpeed: 1,
+      videoGravity: 'fit', hdrEnabled: false, supportsVideoGravity: false, supportsHDRToggle: false,
+      volume: v.volume, isMuted: v.muted, hasNextEpisode: false, nextEpisodeTitle: null, error: null
+    };
+    if (!s) {
+      // Between the phone's pick and the player starting.
+      if (remote.launch && !remote.launch.started) {
+        out.contentId = remote.launch.contentId;
+        out.title = 'Loading…';
+        out.isLoading = true;
+      } else {
+        remote.launch = null;
+      }
+      return out;
+    }
+    var item = s.item;
+    if (remote.launch && remote.launch.itemId === item.Id) remote.launch.started = true;
+    out.contentId = (remote.launch && remote.launch.itemId === item.Id && remote.launch.contentId) ||
+      window.SiloIds.contentId(item.Id);
+    out.sessionId = s.playSessionId || null;
+    out.title = item.Type === 'Episode' && item.SeriesName ? item.SeriesName : (item.Name || '');
+    out.subtitle = item.Type === 'Episode'
+      ? (epCode(item) + (item.Name ? ' · ' + item.Name : ''))
+      : (item.ProductionYear ? String(item.ProductionYear) : null);
+    out.isLoading = !v.duration;
+    out.isPlaying = !v.paused && !v.ended;
+    out.isBuffering = out.isPlaying && v.readyState < 3;
+    out.currentTime = seek.target !== null ? seek.target : (v.currentTime || 0);
+    out.duration = v.duration || (item.RunTimeTicks ? item.RunTimeTicks / 1e7 : 0);
+    if (v.audioTracks && v.audioTracks.length) {
+      out.audioTracks = audioNames(s).map(function (name, i) {
+        return { kind: 'audio', trackId: i, title: name, detail: null };
+      });
+      out.selectedAudioTrackId = enabledAudio();
+    }
+    out.subtitleTracks = s.subs.map(function (t, i) {
+      return { kind: 'subtitle', trackId: i, title: subtitleName(t), detail: t.IsForced ? 'Forced' : null };
+    });
+    out.selectedSubtitleTrackId = s.subIndex >= 0 ? s.subIndex : null;
+    if (item.Type === 'Episode' && s.nextEp === undefined) {
+      s.nextEp = null;
+      api.nextEpisode(item).then(function (n) { s.nextEp = n || null; }, function () { /* none */ });
+    }
+    out.hasNextEpisode = !!s.nextEp;
+    out.nextEpisodeTitle = s.nextEp ? (epCode(s.nextEp) + ' · ' + (s.nextEp.Name || '')) : null;
+    return out;
+  }
+
+  // The phone picked a title: open its page (so Back behaves as if it had
+  // been chosen here) and play it.
+  async function remoteLaunch(p, from) {
+    var id = window.SiloIds.itemId(p.contentId);
+    if (!id) return;
+    cancelPendingNext();
+    closePicker();
+    if (state.player) stopPlayback(null);
+    remote.launch = { contentId: p.contentId, itemId: id };
+    sendRemoteState();
+    var back = state.screen === 'grid' || state.screen === 'search' ? state.screen : 'home';
+    await openDetail(id, state.screen === 'detail' ? state.detailFrom : back);
+    var item = state.detailItem;
+    if (state.screen !== 'detail' || !item || item.Id !== id || remote.launch.itemId !== id) return;
+    if (item.Type === 'Series') {
+      for (var waited = 0; !state.detailPlayTarget && waited < 8000; waited += 250) {
+        await new Promise(function (r) { setTimeout(r, 250); });
+      }
+      item = state.detailPlayTarget;
+      if (!item || state.screen !== 'detail') return;
+      remote.launch.itemId = item.Id;
+      remote.launch.contentId = window.SiloIds.contentId(item.Id);
+    }
+    item.UserData = item.UserData || {};
+    if (p.startFromBeginning) item.UserData.PlaybackPositionTicks = 0;
+    else if (p.resumePosition > 0) item.UserData.PlaybackPositionTicks = api.toTicks(p.resumePosition);
+    if (from) playerStatus('Sent from ' + from);
+    playItem(item);
+  }
+
+  function remoteControl(c) {
+    var v = $('video');
+    var s = state.player;
+    switch (c.name) {
+      case 'stop':
+        cancelPendingNext();
+        if (s) { stopPlayback('detail'); refreshSeries(); }
+        remote.launch = null;
+        break;
+      case 'play':
+        if (s && v.paused) togglePlay();
+        else if (!s && state.pendingNext) startPendingNext();
+        break;
+      case 'pause':
+        if (s && !v.paused) togglePlay();
+        break;
+      case 'play_pause':
+        if (s) togglePlay();
+        break;
+      case 'seek':
+        if (s && typeof c.seconds === 'number') {
+          clearTimeout(seek.timer);
+          seek.target = null;
+          v.currentTime = Math.max(0, Math.min(v.duration ? v.duration - 1 : c.seconds, c.seconds));
+          wakeOverlay();
+        }
+        break;
+      case 'select_audio_track':
+        if (s && typeof c.trackId === 'number') selectAudio(s, c.trackId);
+        break;
+      case 'select_subtitle_track':
+        if (s) selectSubtitle(s, typeof c.trackId === 'number' ? c.trackId : -1);
+        break;
+      case 'play_next':
+        if (s && s.nextEp) { var next = s.nextEp; stopPlayback(null); playItem(next); }
+        break;
+      case 'set_volume':
+        if (typeof c.volume === 'number') v.volume = Math.max(0, Math.min(1, c.volume));
+        break;
+      case 'set_muted':
+        v.muted = !!c.enabled;
+        break;
+    }
+    sendRemoteState();
+  }
+
   /* ============================ settings screen ============================ */
 
   function signOutNow() {
@@ -1788,6 +2036,7 @@
     var rest = loadProfiles();
     if (rest.length) { useProfile(rest[0]); return; }
     try { localStorage.setItem('silo.signedOut', '1'); } catch (e) { /* ignore */ }
+    remoteStop();
     resetForProfile();
     show('connect');
     connectList.focus(0);

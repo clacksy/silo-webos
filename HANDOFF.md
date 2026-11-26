@@ -73,10 +73,43 @@ A single `keydown` listener switches on `state.screen`. Key codes used:
 `37/38/39/40` arrows, `13` OK, `461` Back (also `27`/`8` for dev),
 `415` play, `19` pause, `417` fast-forward, `412` rewind.
 
-Focus is an index per screen plus a `.focused` class; `ensureVisible()` scrolls
-a container using `getBoundingClientRect()` maths (this replaced
-`scrollIntoView`, which was unreliable and caused a real bug where home rows
-below the fold were unreachable).
+Every screen moves focus through the shared `FocusList` (one list) and
+`ZoneStack` (rows of lists moved between with Up/Down) in `js/app.js`; the
+`.focused` class marks the current item. `ensureVisible()` scrolls a container
+using `getBoundingClientRect()` maths (this replaced `scrollIntoView`, which
+was unreliable and caused a real bug where home rows below the fold were
+unreachable).
+
+### Phone remote
+
+The Silo iOS and Android apps can pick this TV in their remote and play to
+it. They find TVs on the LAN, not through the server: this TV announces itself
+the way Silo's Roku app does (`_silocast-roku._tcp`, TXT `sec=plain`), and the
+phone connects over plain TCP with length-prefixed JSON frames. The protocol's
+source of truth is `iosApp/iosApp/Control/SiloControlProtocol.swift` in
+Silo-Server/silo-apple.
+
+- `service/service.js` is a JS service bundled in the IPK. It holds the TCP
+  listener (port 47821 up), announces through `com.webos.service.dnssd`, and
+  answers hello, ping and handoff. The app subscribes to its `start` while
+  signed in; the service relays `launch` and `control` to the app, and the app
+  pushes player state back through `state` every second while a phone is
+  connected.
+- dnssd only accepts root callers, so the app has Homebrew Channel run
+  `elevate-service` on the service when `start` answers `not_root` (first run
+  and after every reinstall), then restarts it. Rooted TVs only.
+- The TV answers the phone's `handoff_offer` with `handoff_ready` (`reused`):
+  it already has its own Jellyfin-compatible sign-in, so it skips Silo's
+  device-login approval. Anyone on the LAN can control it, as with the Roku.
+- The phone names titles by Silo content ID; `js/silo-ids.js` converts them to
+  and from Jellyfin item IDs (a port of silo-server's `contentid` packing).
+- The phone matches the TV to its server by TXT `serverIdentity`. The service
+  reads it from `/api/v2/system/identity` on the native address (the
+  Jellyfin host without `-jf`, else the same host), or failing that adopts the
+  first phone's. The app caches it as `silo.remoteServer`.
+- dnssd splits TXT on spaces and cuts a value at its first non-ASCII byte, so
+  the TV shows as `LG-TV`. Not supported yet: playback speed, quality, and the
+  TV's own volume (volume and mute set the video element's).
 
 ### Playback
 
@@ -168,10 +201,15 @@ The webOS `<video>` element does not expose embedded MKV text tracks
 
 `build.py` writes an IPK by hand: `ar` archive of `debian-binary`,
 `control.tar.gz`, `data.tar.gz` (payload under
-`usr/palm/applications/io.github.clacksy.silotv/`). Push and install over SSH:
+`usr/palm/applications/io.github.clacksy.silotv/`, the phone-remote service
+under `usr/palm/services/io.github.clacksy.silotv.service/`, and
+`usr/palm/packages/io.github.clacksy.silotv/packageinfo.json` tying them
+together). It also writes `silo-webos.sha256`, every payload file's hash.
+Push and install over SSH:
 
 Use `tools/deploy.sh`: it builds, installs, **checks the installed files'
-SHA-256 against the build** (failing loudly if they differ), then reloads the
+SHA-256 against the build** (failing loudly if they differ), stops the running
+service so its new code loads, then reloads the
 running page in place over the inspector (`tools/reload.py`) or launches the
 app if the install closed it. It **refuses while the app is playing
 something** (installing restarts the app and cuts off whatever is being

@@ -18,10 +18,14 @@ import re
 import sys
 
 APP_ID = "io.github.clacksy.silotv"
+SERVICE_ID = APP_ID + ".service"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(ROOT, "appinfo.json")) as fh:
     VERSION = json.load(fh)["version"]
 OUT = os.path.join(ROOT, "silo-webos.ipk")
+# "sha256  path" for every payload file, relative to the TV's
+# /media/developer/apps: tools/deploy.sh checks the install against it.
+MANIFEST = os.path.join(ROOT, "silo-webos.sha256")
 
 SKIP_NAMES = {".DS_Store", "build.py", "make-icons.py", "silo-webos.ipk", "README.md", "HANDOFF.md", "seed.example.js"}
 SKIP_DIRS = {"__pycache__", ".git", "tools"}
@@ -85,6 +89,18 @@ def collect_payload():
             data = fh.read()
         mode = 0o644
         members.append(("usr/palm/applications/%s/%s" % (APP_ID, rel), data, mode))
+
+    # The phone-remote receiver, a JS service the installer registers from
+    # the package's packageinfo.json.
+    service_dir = os.path.join(ROOT, "service")
+    for name in sorted(os.listdir(service_dir)):
+        full = os.path.join(service_dir, name)
+        if os.path.isfile(full) and name not in SKIP_NAMES:
+            with open(full, "rb") as fh:
+                members.append(("usr/palm/services/%s/%s" % (SERVICE_ID, name), fh.read(), 0o644))
+    packageinfo = {"id": APP_ID, "version": VERSION, "app": APP_ID, "services": [SERVICE_ID]}
+    members.append(("usr/palm/packages/%s/packageinfo.json" % APP_ID,
+                    (json.dumps(packageinfo, indent=2) + "\n").encode("utf-8"), 0o644))
     return members
 
 
@@ -156,6 +172,9 @@ def main():
 
     with open(OUT, "wb") as fh:
         fh.write(ipk)
+    with open(MANIFEST, "w") as fh:
+        for arcname, data, _ in payload:
+            fh.write("%s  %s\n" % (hashlib.sha256(data).hexdigest(), arcname))
 
     digest = hashlib.sha256(ipk).hexdigest()
     print("built %s" % OUT)

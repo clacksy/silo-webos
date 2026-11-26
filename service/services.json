@@ -1,0 +1,9 @@
+{
+  "id": "io.github.clacksy.silotv.service",
+  "description": "Silo phone remote receiver",
+  "services": [
+    {
+      "name": "io.github.clacksy.silotv.service"
+    }
+  ]
+}
