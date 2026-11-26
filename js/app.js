@@ -24,7 +24,6 @@
     colIndex: 0,
     // grid
     gridCards: [],
-    gridIndex: 0,
     gridCols: 6,
     gridView: null,
     gridStart: 0,
@@ -34,8 +33,6 @@
     detailItem: null,
     detailSources: [],
     detailSourceIndex: 0,
-    detailRow: 0, // 0 buttons, 1 season tabs, 2 episodes
-    detailCol: 0,
     detailFrom: 'home',
     detailSeq: 0,
     episodeCards: [],
@@ -141,10 +138,15 @@
   // so the list can change after construction (e.g. settings rows after a
   // re-render); `node` maps a list item to the DOM node to focus, for lists
   // whose items aren't themselves plain nodes.
+  // `cols` (a function) makes it a grid of cards that wraps into rows;
+  // `onFocus(node, index)` runs after each focus, for a screen's own
+  // scrolling or paging.
   function FocusList(opts) {
     this.items = opts.items;
     this.node = opts.node || function (item) { return item; };
     this.container = opts.container;
+    this.cols = opts.cols;
+    this.onFocus = opts.onFocus;
     this.index = 0;
   }
 
@@ -160,6 +162,7 @@
       node.classList.add('focused');
       var container = typeof this.container === 'function' ? this.container() : this.container;
       ensureVisible(container, node);
+      if (this.onFocus) this.onFocus(node, this.index);
     }
     return true;
   };
@@ -167,6 +170,70 @@
   FocusList.prototype.move = function (delta) { return this.focus(this.index + delta); };
 
   FocusList.prototype.current = function () { return this.items()[this.index]; };
+
+  // Row moves inside a grid; false when there is no row to move to, so the
+  // caller can leave the list instead. Down from the last row's middle goes
+  // to the last card.
+  FocusList.prototype.rowUp = function () {
+    var cols = this.cols && this.cols();
+    if (!cols || this.index < cols) return false;
+    return this.focus(this.index - cols);
+  };
+
+  FocusList.prototype.rowDown = function () {
+    var cols = this.cols && this.cols();
+    if (!cols || this.index >= this.length() - 1) return false;
+    return this.focus(this.index + cols);
+  };
+
+  // The rows of focusable lists a screen moves between with Up/Down: the
+  // grid's chips, letters and cards; the detail page's buttons, season tabs
+  // and episodes. Lists that are empty, or whose `shown()` is false, are
+  // skipped. `enterAt()` picks where focus lands when a list is entered
+  // from another; by default its own last position.
+  function ZoneStack(zones) {
+    this.zones = zones;
+    this.at = 0;
+  }
+
+  ZoneStack.prototype.list = function () { return this.zones[this.at].list; };
+
+  ZoneStack.prototype.name = function () { return this.zones[this.at].name; };
+
+  ZoneStack.prototype.usable = function (i) {
+    var z = this.zones[i];
+    return (!z.shown || z.shown()) && z.list.length() > 0;
+  };
+
+  ZoneStack.prototype.focus = function (name, index) {
+    for (var i = 0; i < this.zones.length; i++) {
+      var z = this.zones[i];
+      if (z.name !== name) continue;
+      if (!this.usable(i)) return false;
+      this.at = i;
+      if (index === undefined) index = z.enterAt ? z.enterAt() : z.list.index;
+      return z.list.focus(index);
+    }
+    return false;
+  };
+
+  ZoneStack.prototype.refocus = function () { return this.list().focus(this.list().index); };
+
+  ZoneStack.prototype.horizontal = function (dir) { return this.list().move(dir); };
+
+  ZoneStack.prototype.vertical = function (dir) {
+    var list = this.list();
+    if (dir < 0 ? list.rowUp() : list.rowDown()) return true;
+    for (var i = this.at + dir; i >= 0 && i < this.zones.length; i += dir) {
+      if (this.usable(i)) return this.focus(this.zones[i].name);
+    }
+    return false;
+  };
+
+  ZoneStack.prototype.reset = function () {
+    this.at = 0;
+    this.zones.forEach(function (z) { z.list.index = 0; });
+  };
 
   function error(msg) {
     var e = $('connect-error');
@@ -538,8 +605,32 @@
   ];
   var LETTERS = ['#'].concat('ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''));
 
-  // Focus on the grid screen is one of: the chips row, the letters row, or a
-  // card. `state.gridZone` says which; each keeps its own index.
+  var gridCardList = new FocusList({
+    items: function () { return state.gridCards; },
+    cols: function () { return state.gridCols; },
+    container: function () { return $('grid-wrap'); },
+    onFocus: function (card, i) {
+      state.gridMoves = (state.gridMoves || 0) + 1;
+      if (state.gridCards.length > KEEP_IMAGES * 2 && state.gridMoves % 12 === 0) trimGridImages();
+      // Fetch the next page as the user approaches the end
+      if (state.gridStart < state.gridTotal && i >= state.gridCards.length - 8) loadGridPage();
+    }
+  });
+
+  // Up/Down moves between the chips row, the letters row (shown only when
+  // sorting by name) and the cards. Letters are entered at the active
+  // letter, cards at the first card.
+  var gridNav = new ZoneStack([
+    { name: 'chips', list: new FocusList({ items: function () { return $('grid-chips').children; } }) },
+    {
+      name: 'letters',
+      list: new FocusList({ items: function () { return $('grid-letters').children; } }),
+      shown: function () { return state.gridSort === 0; },
+      enterAt: function () { return state.gridLetter; }
+    },
+    { name: 'cards', list: gridCardList, enterAt: function () { return 0; } }
+  ]);
+
   function openGrid(view) {
     show('grid');
     $('grid-title').textContent = view.Name || 'Library';
@@ -547,8 +638,7 @@
     state.gridSort = 0;
     state.gridFilter = 0;
     state.gridLetter = 0;
-    state.gridChip = 0;
-    state.gridLetterFocus = 0;
+    gridNav.reset();
     state.gridGenre = null;
     renderGridTools();
     return reloadGrid();
@@ -584,7 +674,7 @@
     $('grid').innerHTML = '';
     $('grid-count').textContent = '';
     state.gridCards = [];
-    state.gridIndex = 0;
+    gridCardList.index = 0;
     state.gridStart = 0;
     state.gridTotal = 0;
     state.gridLoading = false;
@@ -592,8 +682,7 @@
     $('grid-wrap').scrollTop = 0;
     await loadGridPage();
     if (state.screen !== 'grid') return;
-    if (state.gridCards.length) gridSetFocus(0);
-    else gridToolsFocus('chips', state.gridChip);
+    if (!gridNav.focus('cards', 0)) gridNav.focus('chips');
   }
 
   async function loadGridPage() {
@@ -638,7 +727,7 @@
     openPicker('Genre', ['All'].concat(genres.map(function (g) { return g.Name; })), current, function (i) {
       state.gridGenre = i > 0 ? genres[i - 1] : null;
       renderGridTools();
-      reloadGrid().then(function () { if (state.screen === 'grid') gridToolsFocus('chips', 2); });
+      reloadGrid().then(function () { if (state.screen === 'grid') gridNav.focus('chips', 2); });
     });
   }
 
@@ -646,7 +735,7 @@
   // so a long scroll through a big library doesn't hold thousands of images.
   var KEEP_IMAGES = 240;
   function trimGridImages() {
-    var at = state.gridIndex;
+    var at = gridCardList.index;
     state.gridCards.forEach(function (card, i) {
       var img = card.firstChild;
       if (!img || img.tagName !== 'IMG') return;
@@ -660,89 +749,29 @@
     });
   }
 
-  function gridSetFocus(i) {
-    if (!state.gridCards.length) return;
-    state.gridZone = 'cards';
-    state.gridIndex = Math.max(0, Math.min(state.gridCards.length - 1, i));
-    clearFocus();
-    var card = state.gridCards[state.gridIndex];
-    card.classList.add('focused');
-    ensureVisible($('grid-wrap'), card);
-    state.gridMoves = (state.gridMoves || 0) + 1;
-    if (state.gridCards.length > KEEP_IMAGES * 2 && state.gridMoves % 12 === 0) trimGridImages();
-
-    // Fetch the next page as the user approaches the end
-    if (state.gridStart < state.gridTotal && state.gridIndex >= state.gridCards.length - 8) {
-      loadGridPage();
-    }
-  }
-
-  function gridToolsFocus(zone, i) {
-    var list = zone === 'letters' ? $('grid-letters').children : $('grid-chips').children;
-    var idx = Math.max(0, Math.min(list.length - 1, i));
-    if (zone === 'letters') state.gridLetterFocus = idx; else state.gridChip = idx;
-    state.gridZone = zone;
-    clearFocus();
-    list[idx].classList.add('focused');
-  }
-
   function gridKey(code) {
-    var cols = state.gridCols;
-    var zone = state.gridZone;
-    var lettersShown = state.gridSort === 0;
+    if (code === 38 || code === 40) { gridNav.vertical(code === 40 ? 1 : -1); return true; }
+    if (code === 37 || code === 39) { gridNav.horizontal(code === 39 ? 1 : -1); return true; }
+    if (code !== 13) return false;
 
+    var zone = gridNav.name();
+    var i = gridNav.list().index;
     if (zone === 'chips') {
-      if (code === 37) { gridToolsFocus('chips', state.gridChip - 1); return true; }
-      if (code === 39) { gridToolsFocus('chips', state.gridChip + 1); return true; }
-      if (code === 40) {
-        if (lettersShown) gridToolsFocus('letters', state.gridLetter);
-        else gridSetFocus(0);
-        return true;
-      }
-      if (code === 13 && state.gridChip === 2) { chooseGenre(); return true; }
-      if (code === 13) {
-        if (state.gridChip === 0) state.gridSort = (state.gridSort + 1) % GRID_SORTS.length;
-        else state.gridFilter = (state.gridFilter + 1) % GRID_FILTERS.length;
-        if (state.gridSort !== 0) state.gridLetter = 0;
-        renderGridTools();
-        reloadGrid().then(function () { if (state.screen === 'grid') gridToolsFocus('chips', state.gridChip); });
-        return true;
-      }
-      return code === 38;
-    }
-
-    if (zone === 'letters') {
-      if (code === 37) { gridToolsFocus('letters', state.gridLetterFocus - 1); return true; }
-      if (code === 39) { gridToolsFocus('letters', state.gridLetterFocus + 1); return true; }
-      if (code === 38) { gridToolsFocus('chips', state.gridChip); return true; }
-      if (code === 40) { gridSetFocus(0); return true; }
-      if (code === 13) {
-        state.gridLetter = state.gridLetterFocus;
-        renderGridTools();
-        reloadGrid();
-        return true;
-      }
-      return false;
-    }
-
-    if (code === 37) { gridSetFocus(state.gridIndex - 1); return true; }
-    if (code === 39) { gridSetFocus(state.gridIndex + 1); return true; }
-    if (code === 38) {
-      if (state.gridIndex < cols) {
-        if (lettersShown) gridToolsFocus('letters', state.gridLetter);
-        else gridToolsFocus('chips', state.gridChip);
-      } else {
-        gridSetFocus(state.gridIndex - cols);
-      }
-      return true;
-    }
-    if (code === 40) { gridSetFocus(state.gridIndex + cols); return true; }
-    if (code === 13) {
-      var card = state.gridCards[state.gridIndex];
+      if (i === 2) { chooseGenre(); return true; }
+      if (i === 0) state.gridSort = (state.gridSort + 1) % GRID_SORTS.length;
+      else state.gridFilter = (state.gridFilter + 1) % GRID_FILTERS.length;
+      if (state.gridSort !== 0) state.gridLetter = 0;
+      renderGridTools();
+      reloadGrid().then(function () { if (state.screen === 'grid') gridNav.focus('chips'); });
+    } else if (zone === 'letters') {
+      state.gridLetter = i;
+      renderGridTools();
+      reloadGrid();
+    } else {
+      var card = gridCardList.current();
       if (card && card.__item) openDetail(card.__item.Id, 'grid');
-      return true;
     }
-    return false;
+    return true;
   }
 
   /* ============================ detail ============================ */
@@ -805,8 +834,7 @@
     state.seasons = [];
     state.seasonEpisodes = {};
     state.seasonIndex = 0;
-    state.detailRow = 0;
-    state.detailCol = 0;
+    detailNav.reset();
     $('season-tabs').innerHTML = '';
     state.detailSources = [];
     state.detailSourceIndex = 0;
@@ -866,7 +894,7 @@
       if (!current()) return;
     }
 
-    if (current()) detailFocusRow(0, 0);
+    if (current()) detailNav.focus('buttons', 0);
   }
 
   async function toggleWatched() {
@@ -924,10 +952,6 @@
     if (!current()) return;
     if (!next && state.episodeCards.length) state.detailPlayTarget = state.episodeCards[0].__item;
     updateSeriesPlayLabel();
-    if (next) {
-      var at = state.episodeCards.findIndex(function (c) { return c.__item.Id === next.Id; });
-      state.detailCol = Math.max(0, at);
-    }
   }
 
   function updateSeriesPlayLabel() {
@@ -993,7 +1017,7 @@
     await selectSeason(state.seasonIndex, current);
     if (!current()) return;
     updateSeriesPlayLabel();
-    detailFocusRow(state.detailRow, state.detailCol);
+    detailNav.refocus();
   }
 
   /* ---------------- detail focus: buttons, seasons, episodes ---------------- */
@@ -1003,12 +1027,6 @@
       .filter(function (b) { return b && b.offsetParent !== null; });
   }
 
-  function detailRowItems(row) {
-    if (row === 0) return detailButtons();
-    if (row === 1) return Array.prototype.slice.call($('season-tabs').children);
-    return state.episodeCards;
-  }
-
   function slideTrack(track, node) {
     var win = track.parentElement;
     var shift = Math.max(0, node.offsetLeft - 80);
@@ -1016,46 +1034,55 @@
     track.style.transform = 'translateX(' + (-Math.min(shift, maxShift)) + 'px)';
   }
 
-  function detailFocusRow(row, col) {
-    var items = detailRowItems(row);
-    if (!items.length) return;
-    state.detailRow = row;
-    state.detailCol = Math.max(0, Math.min(items.length - 1, col));
-    clearFocus();
-    var node = items[state.detailCol];
-    node.classList.add('focused');
-    if (row === 1) $('season-tabs').scrollLeft = Math.max(0, node.offsetLeft - 80);
-    if (row === 2) slideTrack($('episode-track'), node);
-  }
+  // Buttons, then season tabs (entered at the selected season), then the
+  // season's episodes (entered at the Play target when it's in the shown
+  // season, otherwise the first).
+  var detailNav = new ZoneStack([
+    { name: 'buttons', list: new FocusList({ items: detailButtons }), enterAt: function () { return 0; } },
+    {
+      name: 'seasons',
+      list: new FocusList({
+        items: function () { return $('season-tabs').children; },
+        onFocus: function (tab) { $('season-tabs').scrollLeft = Math.max(0, tab.offsetLeft - 80); }
+      }),
+      enterAt: function () { return state.seasonIndex; }
+    },
+    {
+      name: 'episodes',
+      list: new FocusList({
+        items: function () { return state.episodeCards; },
+        onFocus: function (card) { slideTrack($('episode-track'), card); }
+      }),
+      enterAt: function () {
+        var target = state.detailPlayTarget;
+        for (var i = 0; target && i < state.episodeCards.length; i++) {
+          if (state.episodeCards[i].__item.Id === target.Id) return i;
+        }
+        return 0;
+      }
+    }
+  ]);
 
   var seasonTimer = null;
 
   function detailKey(code) {
-    var row = state.detailRow;
-    var col = state.detailCol;
-    var rows = [0, 1, 2].filter(function (r) { return detailRowItems(r).length; });
-    var at = rows.indexOf(row);
-
+    var zone = detailNav.name();
+    var list = detailNav.list();
     if (code === 37 || code === 39) {
-      detailFocusRow(row, col + (code === 39 ? 1 : -1));
-      if (row === 1 && state.detailCol !== state.seasonIndex) {
-        var pick = state.detailCol;
+      detailNav.horizontal(code === 39 ? 1 : -1);
+      if (zone === 'seasons' && list.index !== state.seasonIndex) {
+        var pick = list.index;
         clearTimeout(seasonTimer);
         seasonTimer = setTimeout(function () { selectSeason(pick); }, 350);
       }
       return true;
     }
-    if (code === 38 || code === 40) {
-      var nextRow = rows[at + (code === 40 ? 1 : -1)];
-      if (nextRow === undefined) return true;
-      detailFocusRow(nextRow, nextRow === 1 ? state.seasonIndex : 0);
-      return true;
-    }
+    if (code === 38 || code === 40) { detailNav.vertical(code === 40 ? 1 : -1); return true; }
     if (code === 13) {
-      var node = detailRowItems(row)[col];
-      if (row === 0 && node) node.click();
-      if (row === 1) { clearTimeout(seasonTimer); selectSeason(col); }
-      if (row === 2 && node && node.__item) playItem(node.__item);
+      var node = list.current();
+      if (zone === 'buttons' && node) node.click();
+      if (zone === 'seasons') { clearTimeout(seasonTimer); selectSeason(list.index); }
+      if (zone === 'episodes' && node && node.__item) playItem(node.__item);
       return true;
     }
     return false;
@@ -2123,7 +2150,7 @@
         state.detailSeq++;
         if (state.detailFrom === 'grid') {
           show('grid');
-          gridSetFocus(state.gridIndex);
+          gridNav.refocus();
         } else if (state.detailFrom === 'search') {
           show('search');
           if (state.searchCards.length) searchSetFocus(state.searchIndex);
