@@ -49,7 +49,7 @@
     playerFocus: 0,
     // settings
     settingsRows: [],
-    settingsFocus: 0,
+    settingsList: null,
     serverInfo: null
   };
 
@@ -134,6 +134,39 @@
       container.scrollTop += (r.bottom - c.bottom) + margin;
     }
   }
+
+  // A focusable list shared by every screen's up/down (or left/right)
+  // navigation: clamps an index, swaps the .focused class onto the current
+  // item's node, and scrolls its container into view. `items` is a function
+  // so the list can change after construction (e.g. settings rows after a
+  // re-render); `node` maps a list item to the DOM node to focus, for lists
+  // whose items aren't themselves plain nodes.
+  function FocusList(opts) {
+    this.items = opts.items;
+    this.node = opts.node || function (item) { return item; };
+    this.container = opts.container;
+    this.index = 0;
+  }
+
+  FocusList.prototype.length = function () { return this.items().length; };
+
+  FocusList.prototype.focus = function (i) {
+    var items = this.items();
+    if (!items.length) return false;
+    this.index = Math.max(0, Math.min(items.length - 1, i));
+    clearFocus();
+    var node = this.node(items[this.index]);
+    if (node) {
+      node.classList.add('focused');
+      var container = typeof this.container === 'function' ? this.container() : this.container;
+      ensureVisible(container, node);
+    }
+    return true;
+  };
+
+  FocusList.prototype.move = function (delta) { return this.focus(this.index + delta); };
+
+  FocusList.prototype.current = function () { return this.items()[this.index]; };
 
   function error(msg) {
     var e = $('connect-error');
@@ -1847,9 +1880,9 @@
         run: function () {
           settings.subLang = '';
           saveSettings();
-          var f = state.settingsFocus;
+          var f = state.settingsList.index;
           openSettings();
-          settingsSetFocus(f);
+          state.settingsList.focus(f);
         }
       },
       {
@@ -1859,9 +1892,9 @@
         run: function () {
           settings.audioLang = '';
           saveSettings();
-          var f = state.settingsFocus;
+          var f = state.settingsList.index;
           openSettings();
-          settingsSetFocus(f);
+          state.settingsList.focus(f);
         }
       },
       { type: 'header', label: 'About' },
@@ -1901,21 +1934,16 @@
       });
     });
 
-    settingsSetFocus(0);
+    state.settingsList = new FocusList({
+      items: settingsFocusables,
+      node: function (row) { return row.el; },
+      container: function () { return $('settings-list'); }
+    });
+    state.settingsList.focus(0);
   }
 
   function settingsFocusables() {
     return state.settingsRows.filter(function (r) { return r.focusable; });
-  }
-
-  function settingsSetFocus(i) {
-    var list = settingsFocusables();
-    if (!list.length) return;
-    state.settingsFocus = Math.max(0, Math.min(list.length - 1, i));
-    clearFocus();
-    var row = list[state.settingsFocus];
-    row.el.classList.add('focused');
-    ensureVisible($('settings-list'), row.el);
   }
 
   function changeSetting(row, direction) {
@@ -1934,10 +1962,9 @@
   }
 
   function settingsKey(code) {
-    if (code === 38) { settingsSetFocus(state.settingsFocus - 1); return true; }
-    if (code === 40) { settingsSetFocus(state.settingsFocus + 1); return true; }
-    var list = settingsFocusables();
-    var row = list[state.settingsFocus];
+    if (code === 38) { state.settingsList.move(-1); return true; }
+    if (code === 40) { state.settingsList.move(1); return true; }
+    var row = state.settingsList.current();
     if (!row) return false;
     if (code === 37) { changeSetting(row, -1); return true; }
     if (code === 39) { changeSetting(row, 1); return true; }
@@ -2050,29 +2077,34 @@
     });
     $('picker-title').textContent = title;
     $('picker').classList.remove('hidden');
-    state.picker = { rows: rows, index: 0, onPick: onPick };
-    pickerFocus(Math.max(0, selected));
-  }
-
-  function pickerFocus(i) {
-    var p = state.picker;
-    p.index = Math.max(0, Math.min(p.rows.length - 1, i));
-    p.rows.forEach(function (r, k) { r.classList.toggle('focused', k === p.index); });
-    ensureVisible($('picker-list'), p.rows[p.index]);
+    // FocusList.focus() clears .focused document-wide, so the screen behind
+    // the picker would otherwise show nothing focused once the picker
+    // closes (most callers don't re-focus their own control on pick).
+    state.pickerReturnTo = document.querySelector('.focused');
+    state.picker = {
+      list: new FocusList({ items: function () { return rows; }, container: function () { return list; } }),
+      onPick: onPick
+    };
+    state.picker.list.focus(Math.max(0, selected));
   }
 
   function closePicker() {
     if (!state.picker) return;
     state.picker = null;
     $('picker').classList.add('hidden');
+    clearFocus();
+    if (state.pickerReturnTo && document.contains(state.pickerReturnTo)) {
+      state.pickerReturnTo.classList.add('focused');
+    }
+    state.pickerReturnTo = null;
   }
 
   function pickerKey(code) {
     var p = state.picker;
-    if (code === 38) pickerFocus(p.index - 1);
-    if (code === 40) pickerFocus(p.index + 1);
+    if (code === 38) p.list.move(-1);
+    if (code === 40) p.list.move(1);
     if (code === 13) {
-      var pick = p.index;
+      var pick = p.list.index;
       closePicker();
       p.onPick(pick);
     }
