@@ -341,11 +341,47 @@
     });
   };
 
-  Api.prototype.playbackInfo = function (itemId) {
+  // Declares what the TV can decode, so PlaybackInfo can tell when a source
+  // needs a transcode (e.g. TrueHD audio, which this profile omits on
+  // purpose) instead of reporting SupportsTranscoding: false with nothing to
+  // plan toward. The HLS transcoding profile matches the query params
+  // hlsStreamUrl() already sends.
+  function deviceProfile() {
+    return {
+      MaxStreamingBitrate: 120000000,
+      MaxStaticBitrate: 100000000,
+      DirectPlayProfiles: [{
+        Type: 'Video',
+        Container: 'mkv,mp4,m4v',
+        VideoCodec: 'h264,hevc',
+        AudioCodec: 'aac,ac3,eac3,mp3,flac,opus,vorbis'
+      }],
+      TranscodingProfiles: [{
+        Type: 'Video',
+        Context: 'Streaming',
+        Protocol: 'hls',
+        Container: 'ts',
+        VideoCodec: 'h264',
+        AudioCodec: 'aac',
+        MaxAudioChannels: '2'
+      }],
+      SubtitleProfiles: [
+        { Format: 'vtt', Method: 'External' },
+        { Format: 'srt', Method: 'External' }
+      ]
+    };
+  }
+
+  // mediaSourceId scopes the negotiation (and the returned PlaySessionId) to
+  // one already-chosen version, instead of a generic session covering every
+  // version — see "Version selection" in HANDOFF.md.
+  Api.prototype.playbackInfo = function (itemId, mediaSourceId) {
+    var body = { UserId: this.userId, DeviceProfile: deviceProfile() };
+    if (mediaSourceId) body.MediaSourceId = mediaSourceId;
     return this.request('/Items/' + itemId + '/PlaybackInfo', {
       method: 'POST',
       query: { UserId: this.userId },
-      body: { UserId: this.userId }
+      body: body
     });
   };
 

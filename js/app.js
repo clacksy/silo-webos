@@ -34,7 +34,6 @@
     detailItem: null,
     detailSources: [],
     detailSourceIndex: 0,
-    detailPlayback: null,
     detailRow: 0, // 0 buttons, 1 season tabs, 2 episodes
     detailCol: 0,
     detailFrom: 'home',
@@ -778,7 +777,6 @@
     $('season-tabs').innerHTML = '';
     state.detailSources = [];
     state.detailSourceIndex = 0;
-    state.detailPlayback = null;
     $('detail-version').classList.add('hidden');
 
     var item = null;
@@ -821,7 +819,6 @@
         if (!current()) return;
         var sources = (info && info.MediaSources) || [];
         if (sources.length > 1) {
-          state.detailPlayback = info;
           state.detailSources = sources;
           var best = pickBestSource(sources);
           state.detailSourceIndex = Math.max(0, sources.indexOf(best));
@@ -1434,14 +1431,17 @@
     var info = null;
     var source = null;
     if (state.detailItem && state.detailItem.Id === item.Id && state.detailSources.length) {
-      info = state.detailPlayback;
       source = state.detailSources[state.detailSourceIndex] || null;
     }
-    if (!info) {
-      try { info = await api.playbackInfo(item.Id); } catch (e) { /* fall back below */ }
-      if (state.screen !== 'player') return;
-    }
-    if (!source) source = pickBestSource((info && info.MediaSources) || []);
+    // Always negotiate at play time, scoped to the chosen version when one is
+    // known, so PlaySessionId and transcode decisions match what actually
+    // plays rather than a generic, version-agnostic PlaybackInfo fetched
+    // earlier on the detail screen.
+    try { info = await api.playbackInfo(item.Id, source && source.Id); } catch (e) { /* fall back below */ }
+    if (state.screen !== 'player') return;
+    var freshSources = (info && info.MediaSources) || [];
+    if (source) source = freshSources.filter(function (s) { return s.Id === source.Id; })[0] || source;
+    if (!source) source = pickBestSource(freshSources);
     var streams = (source && source.MediaStreams) || [];
     var subs = streams.filter(function (s) {
       return s.Type === 'Subtitle' && s.IsTextSubtitleStream !== false;
