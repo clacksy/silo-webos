@@ -21,7 +21,7 @@ within seconds, read straight from the file (see "Subtitles" in section 3).
 | Source | `~/silo-webos` (this repo) |
 | Built package | `silo-webos.ipk` (gitignored, produced by `build.py`) |
 | Installed on TV | `/media/developer/apps/usr/palm/applications/io.github.clacksy.silotv/` |
-| TV access | `ssh c2tv` (root, key-only dropbear; host is DHCP, currently `192.168.1.233`) |
+| TV access | `ssh c2tv` (root, key-only dropbear; host is DHCP, currently `192.168.1.232`, changed when the TV was moved to Ethernet) |
 
 There is no CI, no linter, and no test suite. This folder was originally created
 inside an unrelated Ember repository and moved out to keep it off that project's
