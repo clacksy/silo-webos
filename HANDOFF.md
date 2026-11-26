@@ -170,9 +170,19 @@ The webOS `<video>` element does not expose embedded MKV text tracks
 `control.tar.gz`, `data.tar.gz` (payload under
 `usr/palm/applications/io.github.clacksy.silotv/`). Push and install over SSH:
 
-Use `tools/deploy.sh`: it builds, installs and relaunches, and **refuses
-while the app is playing something** (installing restarts the app and cuts
-off whatever is being watched; `--force` overrides). The manual steps are:
+Use `tools/deploy.sh`: it builds, installs, **checks the installed files'
+SHA-256 against the build** (failing loudly if they differ), then reloads the
+running page in place over the inspector (`tools/reload.py`) or launches the
+app if the install closed it. It **refuses while the app is playing
+something** (installing restarts the app and cuts off whatever is being
+watched; `--force` overrides).
+
+Two traps it works around: `luna-send` over a non-interactive SSH session
+exits as soon as its stdin closes, often before any reply (feed it a `sleep`);
+and `applicationManager/closeByAppId` leaves this app running, so a
+close-and-launch keeps serving the old files. Don't `kill` the renderer to
+force a restart: the one time that was tried, the app came back signed out.
+The manual steps are:
 
 ```sh
 cd ~/silo-webos && python3 build.py
