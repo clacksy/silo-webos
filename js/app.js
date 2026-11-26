@@ -15,13 +15,10 @@
     screen: 'connect',
     tab: 'quick',
     // connect screen
-    connectFocus: 0,
     qcSecret: null,
     qcTimer: null,
     // rows (home + detail episodes)
     rows: [],
-    rowIndex: 0,
-    colIndex: 0,
     // grid
     gridCards: [],
     gridCols: 6,
@@ -38,12 +35,10 @@
     episodeCards: [],
     // search
     searchCards: [],
-    searchIndex: 0,
     searchSeq: 0,
     // player
     player: null,
     playerControls: false,
-    playerFocus: 0,
     // settings
     settingsRows: [],
     settingsList: null,
@@ -189,8 +184,9 @@
   // The rows of focusable lists a screen moves between with Up/Down: the
   // grid's chips, letters and cards; the detail page's buttons, season tabs
   // and episodes. Lists that are empty, or whose `shown()` is false, are
-  // skipped. `enterAt()` picks where focus lands when a list is entered
-  // from another; by default its own last position.
+  // skipped. `enterAt(from)` picks where focus lands when a list is entered
+  // from another (`from`, the list being left); by default its own last
+  // position.
   function ZoneStack(zones) {
     this.zones = zones;
     this.at = 0;
@@ -206,12 +202,13 @@
   };
 
   ZoneStack.prototype.focus = function (name, index) {
+    var from = this.list();
     for (var i = 0; i < this.zones.length; i++) {
       var z = this.zones[i];
       if (z.name !== name) continue;
       if (!this.usable(i)) return false;
       this.at = i;
-      if (index === undefined) index = z.enterAt ? z.enterAt() : z.list.index;
+      if (index === undefined) index = z.enterAt ? z.enterAt(from) : z.list.index;
       return z.list.focus(index);
     }
     return false;
@@ -299,13 +296,7 @@
     return list.filter(function (n) { return n && n.offsetParent !== null; });
   }
 
-  function connectSetFocus(i) {
-    var list = connectFocusables();
-    if (!list.length) return;
-    state.connectFocus = Math.max(0, Math.min(list.length - 1, i));
-    clearFocus();
-    list[state.connectFocus].classList.add('focused');
-  }
+  var connectList = new FocusList({ items: connectFocusables });
 
   function switchTab(tab) {
     state.tab = tab;
@@ -316,7 +307,7 @@
       $('pane-' + p).classList.toggle('active', p === tab);
     });
     error('');
-    connectSetFocus(0);
+    connectList.focus(0);
   }
 
   function setQcStatus(msg) {
@@ -384,19 +375,16 @@
   }
 
   function connectKey(code) {
-    var list = connectFocusables();
-    var cur = list[state.connectFocus];
+    var cur = connectList.current();
 
-    if (code === 38) { connectSetFocus(state.connectFocus - 1); return true; }
-    if (code === 40) { connectSetFocus(state.connectFocus + 1); return true; }
+    if (code === 38 || code === 40) { connectList.move(code === 40 ? 1 : -1); return true; }
 
     if (code === 37 || code === 39) {
       if (cur && cur.classList.contains('tab')) {
         switchTab(state.tab === 'quick' ? 'pass' : 'quick');
         return true;
       }
-      if (code === 37) connectSetFocus(state.connectFocus - 1);
-      else connectSetFocus(state.connectFocus + 1);
+      connectList.move(code === 39 ? 1 : -1);
       return true;
     }
 
@@ -468,21 +456,31 @@
     row.track.style.transform = 'translateX(' + (-shift) + 'px)';
   }
 
-  function rowSetFocus(rowIdx, colIdx) {
-    if (!state.rows.length) return;
-    state.rowIndex = Math.max(0, Math.min(state.rows.length - 1, rowIdx));
-    var row = state.rows[state.rowIndex];
-    state.colIndex = Math.max(0, Math.min(row.cards.length - 1, colIdx));
-    clearFocus();
-    row.cards[state.colIndex].classList.add('focused');
-    scrollRowTo(row, state.colIndex);
-    ensureVisible($('home-rows'), row.el);
+  // One zone per home row; Up/Down keeps the column, clamped to the new row.
+  var homeNav = null;
+
+  function buildHomeNav() {
+    homeNav = new ZoneStack(state.rows.map(function (row, k) {
+      return {
+        name: String(k),
+        list: new FocusList({
+          items: function () { return row.cards; },
+          onFocus: function (card, i) {
+            scrollRowTo(row, i);
+            ensureVisible($('home-rows'), row.el);
+          }
+        }),
+        enterAt: function (from) { return from.index; }
+      };
+    }));
+  }
+
+  function homeRefocus() {
+    if (homeNav && state.rows.length) homeNav.refocus();
   }
 
   function activateRowCard() {
-    var row = state.rows[state.rowIndex];
-    if (!row) return;
-    var card = row.cards[state.colIndex];
+    var card = homeNav && homeNav.list().current();
     if (!card) return;
     var item = card.__item;
     if (item && item.__library) openGrid(item);
@@ -503,8 +501,7 @@
     var rowsEl = $('home-rows');
     rowsEl.innerHTML = '';
     state.rows = [];
-    state.rowIndex = 0;
-    state.colIndex = 0;
+    homeNav = null;
 
     var status = el('div', 'hint dim');
     status.textContent = 'Loading your library…';
@@ -566,28 +563,20 @@
       return;
     }
 
-    rowSetFocus(0, 0);
+    buildHomeNav();
+    homeNav.focus('0', 0);
     try {
       document.title = 'Silo · home · ' + state.rows.length + ' rows · ' + (api.userName || '');
     } catch (e) { /* ignore */ }
   }
 
   function homeKey(code) {
-    if (code === 38) {
-      if (state.rowIndex === 0) return true;
-      var keepCol = state.colIndex;
-      rowSetFocus(state.rowIndex - 1, keepCol);
-      return true;
-    }
-    if (code === 40) {
-      if (state.rowIndex >= state.rows.length - 1) return true;
-      rowSetFocus(state.rowIndex + 1, state.colIndex);
-      return true;
-    }
-    if (code === 37) { rowSetFocus(state.rowIndex, state.colIndex - 1); return true; }
-    if (code === 39) { rowSetFocus(state.rowIndex, state.colIndex + 1); return true; }
     if (code === 13) { activateRowCard(); return true; }
-    return false;
+    if (code < 37 || code > 40) return false;
+    if (!homeNav) return true;
+    if (code === 38 || code === 40) homeNav.vertical(code === 40 ? 1 : -1);
+    else homeNav.horizontal(code === 39 ? 1 : -1);
+    return true;
   }
 
   /* ============================ library grid ============================ */
@@ -1142,18 +1131,12 @@
       .filter(function (b) { return b && !b.classList.contains('hidden'); });
   }
 
-  function playerSetFocus(i) {
-    var list = playerControlList();
-    if (!list.length) return;
-    state.playerFocus = Math.max(0, Math.min(list.length - 1, i));
-    clearFocus();
-    list[state.playerFocus].classList.add('focused');
-  }
+  var playerList = new FocusList({ items: playerControlList });
 
   function playerShowControls(on) {
     state.playerControls = !!on;
     $('po-controls').classList.toggle('hidden', !on);
-    if (on) playerSetFocus(state.playerFocus || 0);
+    if (on) playerList.focus(playerList.index);
     else clearFocus();
   }
 
@@ -1531,7 +1514,7 @@
     };
     api.mediaSegments(item.Id).then(function (list) { session.segments = list; }, function () { /* none */ });
     state.player = session;
-    state.playerFocus = 0;
+    playerList.index = 0;
 
     clearSubtitleTracks();
     var subsBtn = $('pc-subs');
@@ -1777,11 +1760,10 @@
       return true;
     }
     if (state.playerControls) {
-      if (code === 37) { playerSetFocus(state.playerFocus - 1); return true; }
-      if (code === 39) { playerSetFocus(state.playerFocus + 1); return true; }
+      if (code === 37 || code === 39) { playerList.move(code === 39 ? 1 : -1); return true; }
       if (code === 38 || code === 40) { playerShowControls(false); return true; }
       if (code === 13) {
-        var btn = playerControlList()[state.playerFocus];
+        var btn = playerList.current();
         if (btn) btn.click();
         return true;
       }
@@ -1808,7 +1790,7 @@
     try { localStorage.setItem('silo.signedOut', '1'); } catch (e) { /* ignore */ }
     resetForProfile();
     show('connect');
-    connectSetFocus(0);
+    connectList.focus(0);
   }
 
   /* ============================ profiles ============================ */
@@ -2012,7 +1994,7 @@
     $('search-grid').innerHTML = '';
     $('search-hint').textContent = 'Type a title, then press OK';
     state.searchCards = [];
-    state.searchIndex = 0;
+    searchList.index = 0;
     state.searchSeq++;
     focusSearchInput();
   }
@@ -2029,7 +2011,7 @@
     var grid = $('search-grid');
     grid.innerHTML = '';
     state.searchCards = [];
-    state.searchIndex = 0;
+    searchList.index = 0;
     $('search-hint').textContent = 'Searching…';
 
     var items = [];
@@ -2055,17 +2037,14 @@
     });
 
     $('search-input').blur();
-    if (state.searchCards.length) searchSetFocus(0);
+    searchList.focus(0);
   }
 
-  function searchSetFocus(i) {
-    if (!state.searchCards.length) return;
-    state.searchIndex = Math.max(0, Math.min(state.searchCards.length - 1, i));
-    clearFocus();
-    var card = state.searchCards[state.searchIndex];
-    card.classList.add('focused');
-    ensureVisible($('search-wrap'), card);
-  }
+  var searchList = new FocusList({
+    items: function () { return state.searchCards; },
+    cols: function () { return state.gridCols; },
+    container: function () { return $('search-wrap'); }
+  });
 
   function searchKey(code) {
     var input = $('search-input');
@@ -2074,19 +2053,14 @@
       return false; // the on-screen keyboard owns every other key
     }
     if (code === 13) {
-      var card = state.searchCards[state.searchIndex];
+      var card = searchList.current();
       if (card && card.__item) openDetail(card.__item.Id, 'search');
       else focusSearchInput();
       return true;
     }
-    if (code === 37) { searchSetFocus(state.searchIndex - 1); return true; }
-    if (code === 39) { searchSetFocus(state.searchIndex + 1); return true; }
-    if (code === 38) {
-      if (state.searchIndex < state.gridCols) focusSearchInput();
-      else searchSetFocus(state.searchIndex - state.gridCols);
-      return true;
-    }
-    if (code === 40) { searchSetFocus(state.searchIndex + state.gridCols); return true; }
+    if (code === 37 || code === 39) { searchList.move(code === 39 ? 1 : -1); return true; }
+    if (code === 38) { if (!searchList.rowUp()) focusSearchInput(); return true; }
+    if (code === 40) { searchList.rowDown(); return true; }
     return false;
   }
 
@@ -2153,22 +2127,22 @@
           gridNav.refocus();
         } else if (state.detailFrom === 'search') {
           show('search');
-          if (state.searchCards.length) searchSetFocus(state.searchIndex);
+          if (state.searchCards.length) searchList.focus(searchList.index);
           else focusSearchInput();
         } else {
           show(state.rows.length ? 'home' : 'connect');
-          if (state.rows.length) rowSetFocus(state.rowIndex, state.colIndex);
+          homeRefocus();
         }
         return;
       case 'grid':
         show('home');
-        if (state.rows.length) rowSetFocus(state.rowIndex, state.colIndex);
+        homeRefocus();
         return;
       case 'search':
         state.searchSeq++;
         $('search-input').blur();
         show('home');
-        if (state.rows.length) rowSetFocus(state.rowIndex, state.colIndex);
+        homeRefocus();
         return;
       case 'settings':
         // Rebuild the home screen so changed settings take effect immediately
@@ -2211,12 +2185,12 @@
         document.activeElement.blur();
         if (state.screen === 'connect') {
           ev.preventDefault();
-          connectSetFocus(state.connectFocus);
+          connectList.focus(connectList.index);
           return;
         }
         if (state.screen === 'search' && state.searchCards.length) {
           ev.preventDefault();
-          searchSetFocus(state.searchIndex);
+          searchList.focus(searchList.index);
           return;
         }
       }
@@ -2269,10 +2243,7 @@
     var t = e.target;
     if (state.screen === 'home' && t.classList && t.classList.contains('card')) {
       var row = state.rows.find(function (r) { return r.cards.indexOf(t) !== -1; });
-      if (row) {
-        state.rowIndex = state.rows.indexOf(row);
-        rowSetFocus(state.rowIndex, row.cards.indexOf(t));
-      }
+      if (row && homeNav) homeNav.focus(String(state.rows.indexOf(row)), row.cards.indexOf(t));
     }
   });
 
@@ -2307,7 +2278,7 @@
     api.signOut();
     state.rows = [];
     show('connect');
-    connectSetFocus(0);
+    connectList.focus(0);
     error('Your session has expired. Please sign in again.');
   };
 
@@ -2386,12 +2357,12 @@
     booting = false;
     if (unreachable) {
       show('connect');
-      connectSetFocus(0);
+      connectList.focus(0);
       error('Could not reach the server. Your sign-in is kept; reopen the app to retry.');
       return;
     }
     api.signOut();
     show('connect');
-    connectSetFocus(0);
+    connectList.focus(0);
   })();
 })();
