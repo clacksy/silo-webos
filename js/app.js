@@ -1389,7 +1389,8 @@
       if (server[enabled] && server[enabled].Index !== undefined) return server[enabled].Index;
     }
     if (session.audioSwitched !== undefined) return session.audioSwitched;
-    return server[0].Index;
+    var def = server.filter(function (s) { return s.IsDefault; })[0];
+    return (def || server[0]).Index;
   }
 
   function chooseAudio() {
