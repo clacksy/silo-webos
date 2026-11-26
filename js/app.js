@@ -1143,8 +1143,14 @@
 
   function togglePlay() {
     var v = $('video');
-    if (v.paused) { v.play(); playerStatus(''); }
-    else { v.pause(); playerStatus('Paused'); }
+    // Still starting (no stream yet): it plays by itself once loaded, and a
+    // play() now would only fail with "no supported sources".
+    if (!v.currentSrc) return;
+    if (v.paused) {
+      var p = v.play();
+      if (p && p.catch) p.catch(function () { /* superseded by a new load or a pause */ });
+      playerStatus('');
+    } else { v.pause(); playerStatus('Paused'); }
     playerTick();
   }
 
